@@ -79,6 +79,7 @@ import type { SignalForgeAuth } from "@signalforge/auth";
 const uuid =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 type Dependencies = {
+  mailer?: import("./mail.js").Mailer;
   database: DatabaseHandle;
   auth: SignalForgeAuth;
   ingestionRateLimiter: IngestionRateLimiter;
@@ -255,6 +256,10 @@ export async function registerRoutes(
       },
     });
   });
+
+  app.get("/v1/auth/features", async (request) =>
+    success(request, { passwordRecovery: Boolean(dependencies.mailer) }),
+  );
 
   app.get("/health", async (request) => ({
     data: { status: "ok", service: "signalforge-api" },
@@ -436,6 +441,7 @@ export async function registerRoutes(
 
   app.post<{ Params: OrganizationParams }>(
     "/v1/organizations/:organizationId/invitations",
+    { config: { rateLimit: { max: 30, timeWindow: 3600000 } } },
     async (request, reply) => {
       const organizationId = requireUuid(request.params.organizationId);
       const member = await requireMember(
@@ -555,10 +561,30 @@ export async function registerRoutes(
         invitation.id,
         { email: invitation.email, role: invitation.role },
       );
-      return reply.code(201).send({
-        data: { ...invitation, token, delivery: "manual" },
-        requestId: request.id,
-      });
+      let delivery = "manual";
+      if (dependencies.mailer) {
+        try {
+          await dependencies.mailer.invitation(invitation.email, token);
+          delivery = "email";
+        } catch {
+          request.log.warn(
+            { code: "INVITATION_DELIVERY_FAILED" },
+            "Invitation email unavailable",
+          );
+          delivery = "failed";
+        }
+      }
+      return reply
+        .header("cache-control", "no-store")
+        .code(201)
+        .send({
+          data: {
+            ...invitation,
+            ...(delivery === "email" ? {} : { token }),
+            delivery,
+          },
+          requestId: request.id,
+        });
     },
   );
 
@@ -2578,7 +2604,9 @@ export async function registerRoutes(
     {
       config: {
         rateLimit: {
-          max: config.INVESTIGATION_RATE_LIMIT_PER_HOUR,
+          max:
+            config.INVESTIGATION_RETRY_LIMIT_PER_HOUR ??
+            config.INVESTIGATION_RATE_LIMIT_PER_HOUR,
           timeWindow: 60 * 60_000,
           keyGenerator: (request) => request.ip,
         },

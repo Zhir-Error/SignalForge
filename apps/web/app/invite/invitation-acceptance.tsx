@@ -152,7 +152,7 @@ export default function InvitationAcceptance({ token }: { token: string }) {
             className="mt-5 rounded-xl bg-emerald-50 p-3 text-sm text-emerald-800"
           >
             {message}
-            <a href="/" className="ml-2 font-semibold underline">
+            <a href="/app" className="ml-2 font-semibold underline">
               Open workspace
             </a>
           </p>

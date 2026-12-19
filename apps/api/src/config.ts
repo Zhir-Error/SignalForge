@@ -19,12 +19,19 @@ const configSchema = z.object({
       "Expected a PostgreSQL URL",
     ),
   REDIS_URL: z.string().url().optional(),
+  RESEND_API_KEY: z.string().trim().default(""),
+  MAIL_FROM: z.union([z.string().email(), z.literal("")]).default(""),
   AUTH_SECRET: z.string().min(32),
   LOG_LEVEL: z
     .enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"])
     .default("info"),
   AI_PROVIDER: z.enum(["mock", "openai"]).default("mock"),
-  AI_API_KEY: z.string().optional(),
+  INVESTIGATION_RETRY_LIMIT_PER_HOUR: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(10000)
+    .optional(),
   AI_MODEL: z.string().optional(),
   MAX_EVENT_PAYLOAD_BYTES: z.coerce
     .number()
@@ -87,13 +94,22 @@ if (
 ) {
   throw new Error("AUTH_SECRET must be replaced in production.");
 }
+if (Boolean(parsed.data.RESEND_API_KEY) !== Boolean(parsed.data.MAIL_FROM)) {
+  throw new Error(
+    "Configure both RESEND_API_KEY and MAIL_FROM, or leave both empty.",
+  );
+}
 if (
-  parsed.data.AI_PROVIDER === "openai" &&
-  (!parsed.data.AI_API_KEY || !parsed.data.AI_MODEL)
+  parsed.data.MAIL_FROM &&
+  parsed.data.NODE_ENV === "production" &&
+  new URL(parsed.data.APP_BASE_URL).protocol !== "https:"
 ) {
   throw new Error(
-    "AI_PROVIDER=openai requires AI_API_KEY and AI_MODEL; no mock fallback is performed.",
+    "Account email delivery requires an HTTPS APP_BASE_URL in production.",
   );
+}
+if (parsed.data.AI_PROVIDER === "openai" && !parsed.data.AI_MODEL) {
+  throw new Error("AI_PROVIDER=openai requires AI_MODEL on the API.");
 }
 
 export const config = parsed.data;

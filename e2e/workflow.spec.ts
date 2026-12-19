@@ -1,3 +1,10 @@
+import "dotenv/config";
+import { eq } from "drizzle-orm";
+import {
+  createDatabase,
+  investigations,
+  organizationInvitations,
+} from "../packages/db/src/index";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 
@@ -546,6 +553,59 @@ test("a user can complete the incident workflow without cross-tenant access", as
     error: { code: "INVESTIGATION_NOT_RETRYABLE" },
   });
 
+  // Create a tenant-scoped transient failure without a production fault-injection route.
+  const fixtures = createDatabase(process.env.DATABASE_URL!);
+  const failedId = randomUUID();
+  try {
+    await fixtures.withTenant(
+      ownerUserId,
+      createdOrganizationId,
+      async (tx) => {
+        await tx.insert(investigations).values({
+          id: failedId,
+          incidentId: ownerIncidentId,
+          organizationId: createdOrganizationId,
+          status: "failed",
+          provider: "mock",
+          model: "signalforge-deterministic-v1",
+          promptVersion: "investigation-v1",
+          errorCode: "PROVIDER_TIMEOUT",
+          finishedAt: new Date(),
+        });
+      },
+    );
+  } finally {
+    await fixtures.close();
+  }
+  const retryResponse = page.waitForResponse(
+    (r) =>
+      r.request().method() === "POST" &&
+      r.url().endsWith("/" + failedId + "/retry"),
+  );
+  await page
+    .getByRole("button", { name: "Retry investigation" })
+    .click({ timeout: 20000 });
+  const retry = await retryResponse;
+  expect(retry.status()).toBe(202);
+  expect(await retry.json()).toMatchObject({
+    data: { id: failedId, status: "queued" },
+  });
+  await expect
+    .poll(
+      async () => {
+        const response = await page.request.get(
+          "http://localhost:4000/v1/investigations/" + failedId,
+          { headers: { "x-organization-id": createdOrganizationId } },
+        );
+        return (await response.json()).data?.status;
+      },
+      { timeout: 20000 },
+    )
+    .toBe("completed");
+  await expect(page.getByText(/Evidence references:.*supports/)).toBeVisible({
+    timeout: 15000,
+  });
+
   const verificationStart = page.waitForResponse(
     (response) =>
       response.request().method() === "POST" &&
@@ -770,9 +830,9 @@ test("a user can complete the incident workflow without cross-tenant access", as
     `http://localhost:4000/v1/investigations/${ownerInvestigationId}/retry`,
     { headers: { "x-organization-id": viewerOrganizationId }, timeout: 10_000 },
   );
-  expect(viewerRetryAttempt.status()).toBe(429);
+  expect(viewerRetryAttempt.status()).toBe(403);
   expect(await viewerRetryAttempt.json()).toMatchObject({
-    error: { code: "RATE_LIMITED" },
+    error: { code: "FORBIDDEN" },
   });
 
   const currentMembersResponse = await page.request.get(
@@ -899,6 +959,37 @@ test("a user can complete the incident workflow without cross-tenant access", as
   );
   expect(revokedInvitationAcceptance.status()).toBe(404);
   expect(await revokedInvitationAcceptance.json()).toMatchObject({
+    error: { code: "INVITATION_NOT_FOUND" },
+  });
+  const expiring = await page.request.post(
+    "http://localhost:4000/v1/organizations/" +
+      createdOrganizationId +
+      "/invitations",
+    { data: { email: isolatedTenantEmail, role: "viewer" } },
+  );
+  expect(expiring.status()).toBe(201);
+  const expired = (await expiring.json()).data;
+  const expiryDatabase = createDatabase(process.env.DATABASE_URL!);
+  try {
+    await expiryDatabase.withTenant(
+      ownerUserId,
+      createdOrganizationId,
+      async (tx) => {
+        await tx
+          .update(organizationInvitations)
+          .set({ expiresAt: new Date(Date.now() - 60000) })
+          .where(eq(organizationInvitations.id, expired.id));
+      },
+    );
+  } finally {
+    await expiryDatabase.close();
+  }
+  const expiredAcceptance = await isolatedTenantPage.request.post(
+    "http://localhost:4000/v1/invitations/accept",
+    { data: { token: expired.token } },
+  );
+  expect(expiredAcceptance.status()).toBe(404);
+  expect(await expiredAcceptance.json()).toMatchObject({
     error: { code: "INVITATION_NOT_FOUND" },
   });
   const isolatedActorResponse = await isolatedTenantPage.request.get(
@@ -1103,5 +1194,25 @@ test("a user can complete the incident workflow without cross-tenant access", as
     },
   );
   expect(crossTenantVerification.status()).toBe(404);
+  const retryUrl =
+    "http://localhost:4000/v1/investigations/" + failedId + "/retry";
+  const foreignRetry = await isolatedTenantPage.request.post(retryUrl, {
+    headers: secondTenantHeaders,
+  });
+  expect(foreignRetry.status()).toBe(404);
+  const limitedRetry = await page.request.post(retryUrl, {
+    headers: { "x-organization-id": createdOrganizationId },
+  });
+  expect(limitedRetry.status()).toBe(429);
+  expect(await limitedRetry.json()).toMatchObject({
+    error: { code: "RATE_LIMITED" },
+  });
   await isolatedTenantContext.close();
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible(
+    { timeout: 15000 },
+  );
+  expect((await page.request.get("http://localhost:4000/v1/me")).status()).toBe(
+    401,
+  );
 });

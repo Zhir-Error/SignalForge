@@ -242,6 +242,7 @@ export default function Dashboard() {
   const [auditRecords, setAuditRecords] = useState<AuditRecord[]>([]);
   const [members, setMembers] = useState<OrganizationMember[]>([]);
   const [invitations, setInvitations] = useState<OrganizationInvitation[]>([]);
+  const [recoveryEnabled, setRecoveryEnabled] = useState(false);
   const [invitationLink, setInvitationLink] = useState("");
   const [projectFormOpen, setProjectFormOpen] = useState(false);
   const [oneTimeKey, setOneTimeKey] = useState<OneTimeKey | null>(null);
@@ -289,6 +290,9 @@ export default function Dashboard() {
   }, []);
 
   useEffect(() => {
+    void apiRequest<{ passwordRecovery: boolean }>("/v1/auth/features")
+      .then((features) => setRecoveryEnabled(features.passwordRecovery))
+      .catch(() => setRecoveryEnabled(false));
     void loadSession();
   }, [loadSession]);
 
@@ -1094,21 +1098,32 @@ export default function Dashboard() {
     setError("");
     setMessage("");
     try {
-      const created = await apiRequest<{ token: string; email: string }>(
-        `/v1/organizations/${organizationId}/invitations`,
-        {
-          method: "POST",
-          body: json({
-            email: String(form.get("inviteEmail") ?? ""),
-            role: String(form.get("inviteRole") ?? "member"),
-          }),
-        },
-      );
+      const created = await apiRequest<{
+        token?: string;
+        email: string;
+        delivery: "email" | "manual" | "failed";
+      }>(`/v1/organizations/${organizationId}/invitations`, {
+        method: "POST",
+        body: json({
+          email: String(form.get("inviteEmail") ?? ""),
+          role: String(form.get("inviteRole") ?? "member"),
+        }),
+      });
       setInvitationLink(
-        `${window.location.origin}/invite#token=${encodeURIComponent(created.token)}`,
+        created.token
+          ? window.location.origin +
+              "/invite#token=" +
+              encodeURIComponent(created.token)
+          : "",
       );
       setMessage(
-        `Invitation for ${created.email} created. Copy and send the link; email delivery is not configured.`,
+        created.delivery === "email"
+          ? "Invitation submitted for delivery to " + created.email + "."
+          : created.delivery === "failed"
+            ? "Email delivery failed. Copy and send the invitation link below."
+            : "Invitation created. Copy and send the link to " +
+              created.email +
+              ".",
       );
       await refreshAccess();
       formElement.reset();
@@ -1198,12 +1213,8 @@ export default function Dashboard() {
         method: "POST",
         body: "{}",
       });
-      setActor(null);
-      setOrganizations([]);
-      setProjects([]);
-      setIncidents([]);
-      setDetail(null);
-      setOneTimeKey(null);
+      // Discard all tenant state, including pending refreshes and one-time links.
+      window.location.replace("/app");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Sign out failed.");
     } finally {
@@ -1309,9 +1320,18 @@ export default function Dashboard() {
                     : "Create account"}
               </button>
             </form>
+            {authMode === "sign-in" && recoveryEnabled && (
+              <a
+                href="/recover"
+                className="mt-4 block text-center text-sm text-accent hover:underline"
+              >
+                Forgot password?
+              </a>
+            )}
             <button
               className="mt-5 w-full text-sm font-medium text-accent hover:underline"
               onClick={() => {
+                setMessage("");
                 setAuthMode(authMode === "sign-in" ? "sign-up" : "sign-in");
                 setError("");
               }}
@@ -1430,6 +1450,8 @@ export default function Dashboard() {
               className="select max-w-[180px]"
               value={organizationId}
               onChange={(event) => {
+                setInvitationLink("");
+                setMessage("");
                 setOrganizationId(event.target.value);
                 setIncidentId("");
                 setOneTimeKey(null);
@@ -1633,7 +1655,8 @@ export default function Dashboard() {
               Invitation link — send it to the invited person
             </div>
             <p className="mt-1 text-xs text-amber-800">
-              The token is shown once. Email delivery is not configured.
+              This invitation link is shown once. Share it only with the invited
+              person.
             </p>
             <code className="mt-3 block overflow-auto rounded-lg bg-white px-3 py-2 text-xs text-ink">
               {invitationLink}

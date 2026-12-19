@@ -7,6 +7,7 @@ import { createAuth } from "@signalforge/auth";
 import { createDatabase } from "@signalforge/db";
 import { ApiError } from "./security.js";
 import { config } from "./config.js";
+import { createMailer } from "./mail.js";
 import { registerRoutes } from "./routes.js";
 import {
   InMemoryCounterStore,
@@ -22,8 +23,12 @@ const rateLimitRedis = config.REDIS_URL
       enableOfflineQueue: false,
     })
   : undefined;
+const mailer = config.RESEND_API_KEY
+  ? createMailer(config.APP_BASE_URL, config.MAIL_FROM, config.RESEND_API_KEY)
+  : undefined;
 const auth = createAuth(database.pool, {
   secret: config.AUTH_SECRET,
+  ...(mailer ? { sendPasswordReset: mailer.passwordReset } : {}),
   apiBaseUrl: config.API_BASE_URL,
   appBaseUrl: config.APP_BASE_URL,
   production: config.NODE_ENV === "production",
@@ -32,6 +37,14 @@ const auth = createAuth(database.pool, {
 const app = Fastify({
   logger: {
     level: config.LOG_LEVEL,
+    serializers: {
+      req: (request: { method: string; url: string }) => ({
+        method: request.method,
+        url: request.url
+          .split("?")[0]!
+          .replace(/^\/api\/auth\/.*/, "/api/auth/[redacted]"),
+      }),
+    },
     redact: {
       paths: [
         "req.headers.authorization",
@@ -101,7 +114,12 @@ const ingestionRateLimiter = new IngestionRateLimiter(
     ? new RedisCounterStore(rateLimitRedis)
     : new InMemoryCounterStore(),
 );
-await registerRoutes(app, { database, auth, ingestionRateLimiter });
+await registerRoutes(app, {
+  database,
+  auth,
+  ingestionRateLimiter,
+  ...(mailer ? { mailer } : {}),
+});
 
 const close = async () => {
   await app.close();
