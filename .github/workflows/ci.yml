@@ -8,14 +8,12 @@ permissions:
   contents: read
 
 jobs:
-  refresh-lockfile:
-    if: github.event_name == 'push'
+  audit:
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: pnpm/action-setup@v4
         with:
@@ -23,22 +21,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Resolve patched dependencies without running package scripts
-        run: |
-          sed -i 's/next": "\^15.5.28"/next": "^15.5.29"/' apps/web/package.json
-          sed -i 's/protobufjs: 8.6.6/protobufjs: ^8.7.3/' pnpm-workspace.yaml
-          cat >> pnpm-workspace.yaml <<'YAML'
-            cross-spawn@7: ^7.1.1
-            vite@7: ^7.3.8
-            minimatch@>=7: ^11.0.8
-            glob@10: ^14.0.6
-            semver@7: ^7.8.6
-          YAML
-          pnpm install --lockfile-only --no-frozen-lockfile --ignore-scripts
-          git diff --stat
-          # Return the candidate lockfile for review without granting CI write access.
-          gzip -cn pnpm-lock.yaml | base64 -w 1024 | sed 's/^/LOCKFILE: /'
-      - run: pnpm audit
+      - name: Scan reachable history for secret patterns
+        run: node scripts/scan-secrets.mjs
+      - name: Audit all locked dependencies
+        run: pnpm audit
+
   verify:
     runs-on: ubuntu-latest
     services:
