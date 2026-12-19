@@ -22,7 +22,7 @@ Updated December 19, 2026. This checklist covers the [product plan](../SignalFor
 - The December 19 local run passed **66 tests across 16 files** with PostgreSQL 18 and the restricted runtime role. A disposable logical restore matched project, incident, investigation, evidence and verification counts. The restored database enforced row-level isolation.
 - The local browser workflows exercise the anonymous replay and the signed-in product with separate accounts. The browser test uses synthetic data and mock AI. The local run used a separate web port because port 3000 was occupied.
 - [GitHub Actions](https://github.com/Zhir-Error/SignalForge/actions/workflows/ci.yml) is the source for each commit's hosted result. Both production and full dependency audits run on the lockfile. The history scanner checks a defined list of credential patterns.
-- Earlier Compose checks exercised the Redis/BullMQ path, queue recovery and runner restrictions. The December review used PostgreSQL polling and a separate demo database. The full updated container stack has not been reverified.
+- The local browser run used PostgreSQL polling and a separate demo database. The Compose job in GitHub Actions tests the production images with Redis, BullMQ and the restricted verification runner. See the job result for the exact commit tested.
 
 ## Remaining release decisions and verification
 

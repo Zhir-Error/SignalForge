@@ -39,7 +39,7 @@ For a separate service smoke test, start `pnpm dev` and run `pnpm smoke:workflow
 | Workspace Chromium workflow   | Onboarding, tenant boundaries, malformed and duplicate events, pagination, sign-out, invitation expiry and revocation, role restrictions, stream closure, retry success and rate limits, registered checks, JSON download, activity and owner deletion |
 | Recovery                      | In-memory logical dump, restore to a generated database, five matching row counts, forced row-level security and scoped runtime reads                                                                                                                  |
 
-The full CI workflow and its logs are available in [GitHub Actions](https://github.com/Zhir-Error/SignalForge/actions/workflows/ci.yml). CI uses PostgreSQL outbox polling. Previous local Compose work also exercised Redis, BullMQ, recovery from an unavailable queue and terminal poison jobs. Recheck the full container stack after image changes.
+The full CI workflow and its logs are available in [GitHub Actions](https://github.com/Zhir-Error/SignalForge/actions/workflows/ci.yml). The main browser suite uses PostgreSQL outbox polling. A separate Compose job builds production images, starts Redis, migrates fresh databases, exercises the web interface in Chromium and checks that BullMQ recorded completed jobs. To run this check locally, start the [containerized stack](../README.md#optional-run-the-app-services-in-docker) with the mock provider, install Chromium as above and run `node scripts/compose-smoke.mjs`. It creates a synthetic workspace on localhost. Previous local Compose testing also exercised recovery from an unavailable queue and terminal poison jobs.
 
 ## Query baseline
 

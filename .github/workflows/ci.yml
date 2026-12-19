@@ -99,3 +99,42 @@ jobs:
         run: pnpm db:restore-drill
         env:
           POSTGRES_TEST_CONTAINER: ${{ job.services.postgres.id }}
+
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      AUTH_SECRET: ci-only-disposable-compose-auth-secret-0001
+      VERIFICATION_RUNNER_SECRET: ci-only-disposable-compose-runner-secret-0002
+      AI_PROVIDER: mock
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.20.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Migrate a fresh Compose database
+        run: |
+          docker compose up -d --wait postgres demo-postgres redis
+          docker compose run --rm --build migrate
+      - name: Start production images with Redis and the restricted runner
+        run: |
+          docker compose up --build -d --wait --wait-timeout 120 api worker demo-service verification-runner web
+          curl --retry 12 --retry-delay 2 --retry-all-errors -fsS http://localhost:3000/demo -o /dev/null
+      - name: Exercise signup, correlation, investigation and recovery from Chromium
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec playwright install --with-deps chromium
+          node scripts/compose-smoke.mjs
+          test "$(docker compose exec -T redis redis-cli ZCARD bull:signalforge-jobs:completed)" -gt 0
+      - name: Show service health on failure
+        if: failure()
+        run: docker compose ps -a
+      - name: Stop the disposable stack
+        if: always()
+        run: docker compose down --volumes

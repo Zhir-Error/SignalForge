@@ -21,6 +21,27 @@ test("a user can complete the incident workflow without cross-tenant access", as
   const invitedEmail = `signalforge-viewer-${randomUUID()}@example.test`;
   const slug = `e2e-${randomUUID().slice(0, 8)}`;
 
+  // The Next.js development server can start before the worker's dependencies.
+  await Promise.all(
+    [
+      "http://localhost:4000/ready",
+      "http://localhost:4100/health",
+      "http://localhost:4200/health",
+    ].map((url) =>
+      expect
+        .poll(
+          async () => {
+            try {
+              return (await page.request.get(url, { timeout: 2000 })).ok();
+            } catch {
+              return false;
+            }
+          },
+          { timeout: 90000, message: "Waiting for " + url },
+        )
+        .toBe(true),
+    ),
+  );
   await page.goto("/");
   await expect(
     page.getByRole("heading", {
