@@ -7,6 +7,7 @@ import { createAuth } from "@signalforge/auth";
 import { createDatabase } from "@signalforge/db";
 import { ApiError } from "./security.js";
 import { config } from "./config.js";
+import { registerDemo } from "./demo.js";
 import { createMailer } from "./mail.js";
 import { registerRoutes } from "./routes.js";
 import {
@@ -114,6 +115,7 @@ const ingestionRateLimiter = new IngestionRateLimiter(
     ? new RedisCounterStore(rateLimitRedis)
     : new InMemoryCounterStore(),
 );
+registerDemo(app);
 await registerRoutes(app, {
   database,
   auth,

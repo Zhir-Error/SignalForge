@@ -146,3 +146,8 @@ export function classifyVerificationExit(
   if (startupError || exitCode === null) return "error";
   return exitCode === 0 ? "passed" : "failed";
 }
+
+export {
+  evaluateCheckoutConfiguration,
+  type CheckoutOutcome,
+} from "./checkout.js";

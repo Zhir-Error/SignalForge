@@ -79,12 +79,9 @@ export default function Home() {
             >
               Enter the workspace <span aria-hidden="true">→</span>
             </Link>
-            <a
-              className="landing-button landing-button--quiet"
-              href="#workflow"
-            >
-              See how it works <span aria-hidden="true">↓</span>
-            </a>
+            <Link className="landing-button landing-button--quiet" href="/demo">
+              Try the demo <span aria-hidden="true">→</span>
+            </Link>
           </div>
           <div className="landing-proofline">
             <span>

@@ -1011,9 +1011,9 @@ a {
   justify-content: center;
   border: 1px solid rgba(255, 196, 165, 0.17);
   border-radius: 9px;
-  background: linear-gradient(115deg, #f17b50, #db5a3c);
+  background: linear-gradient(115deg, #ff9969, #fa805e);
   padding: 11px 15px;
-  color: #fff8f4;
+  color: #25120b;
   font-size: 13px;
   font-weight: 650;
   box-shadow: 0 5px 15px rgba(205, 83, 52, 0.13);

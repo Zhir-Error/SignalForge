@@ -26,13 +26,13 @@ jobs:
       - name: Resolve patched dependencies without running package scripts
         run: |
           sed -i 's/next": "\^15.5.28"/next": "^15.5.29"/' apps/web/package.json
-          sed -i 's/protobufjs: 8.6.6/protobufjs: 8.7.3/' pnpm-workspace.yaml
+          sed -i 's/protobufjs: 8.6.6/protobufjs: ^8.7.3/' pnpm-workspace.yaml
           cat >> pnpm-workspace.yaml <<'YAML'
-            cross-spawn@7: 7.1.1
-            vite@7: 7.3.8
-            minimatch@>=7: 11.0.8
-            glob@10: 14.0.6
-            semver@7: 7.8.6
+              cross-spawn@7: ^7.1.1
+            vite@7: ^7.3.8
+            minimatch@>=7: ^11.0.8
+            glob@10: ^14.0.6
+            semver@7: ^7.8.6
           YAML
           pnpm install --lockfile-only --no-frozen-lockfile --ignore-scripts
           git diff --stat
