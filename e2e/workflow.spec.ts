@@ -672,7 +672,9 @@ test("a user can complete the incident workflow without cross-tenant access", as
   const filterRequest = page.waitForResponse((r) =>
     r.url().includes("/incidents?limit=50&severity=error"),
   );
-  await page.getByLabel("Severity", { exact: true }).selectOption("error");
+  await page
+    .getByRole("combobox", { name: "Severity", exact: true })
+    .selectOption("error");
   expect((await filterRequest).status()).toBe(200);
   await page.getByRole("button", { name: "Return to live incidents" }).click();
   await expect(page.getByText("Live updates connected")).toBeVisible({

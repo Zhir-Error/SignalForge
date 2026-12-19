@@ -21,7 +21,7 @@ Do not publish a quality percentage until a repeatable run has been performed ac
 
 ## Current evidence and limits
 
-- The mock provider produces explicitly labelled deterministic output.
+- The fixture test runs the mock on both cases, validates citations against the exact evidence IDs and checks the expected hypothesis. The database case cites two failure events. The billing case cites only its validation failure and excludes the successful checkout check, deployment and unrelated cache warning. These assertions test the deterministic rules.
 - Unit tests exercise provider error mapping, structured output parsing, bounded token metadata, and invalid evidence references.
 - The PostgreSQL smoke and browser workflows verify that the mock result cites persisted evidence and that verification status comes from the runner.
 - No live OpenAI request, human-scored dataset run, accuracy estimate, or performance measurement has been performed.

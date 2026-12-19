@@ -1,36 +1,53 @@
-# Testing and verification
+# Testing SignalForge
 
-Run the checks from the workspace root:
+Use a disposable PostgreSQL cluster. Tests create accounts, events, invitations and audit records. The retention integration test runs a purge across the test database. Keep production data and credentials out of the test environment.
+
+## Run the checks
+
+Follow [local setup](../README.md#local-development-setup) through the migration step. Keep the databases running and stop the application processes before Playwright starts them. The browser configuration forces the mock provider, disables outbound mail and lowers quotas to test rejections.
 
 ```powershell
-pnpm install
+pnpm install --frozen-lockfile
 pnpm format:check
 pnpm lint
 pnpm typecheck
-pnpm test
 pnpm audit
 pnpm audit --prod
-pnpm build
+node scripts/scan-secrets.mjs
 pnpm db:verify-migrations
-pnpm smoke:workflow
+pnpm test
+pnpm build
 pnpm exec playwright install chromium
 pnpm e2e
+pnpm db:measure
+pnpm db:restore-drill
 ```
 
-## Test layers
+The Git history check requires a checkout with full history. The migration verification command needs PowerShell, PostgreSQL client tools and an owner with database creation privileges. The restore drill needs PostgreSQL client tools matching the server and an isolated local database named `signalforge`. It expects populated projects, incidents, investigations, evidence and verification runs. Run it after the browser workflow when other writers have stopped.
 
-- **Vitest unit tests** cover shared contracts, incident domain rules, redaction, citation validation, verification outcome classification, demo database URL validation, registered-runner behavior, bounded runner responses, AI-provider error mapping and token-usage validation, and worker outbox authorization against forged, missing, stale, and duplicate jobs.
-- **PostgreSQL integration tests** verify the restricted runtime role, missing tenant context, pooled-connection reuse, and cross-organization project isolation; API-key scope, expiry, and revocation; cross-project ingestion rejection; idempotent event replay; correlation replay, late events, reopen, environment and organization boundaries; outbox lease reconciliation through a mocked BullMQ inspector, dispatch-deferral state transition, and telemetry retention. They run when `DATABASE_URL` points to a migrated database using the restricted `signalforge_app` role.
-- **Fresh migration verification** (`pnpm db:verify-migrations`) creates a uniquely named temporary database, applies all migrations, checks restricted-role access, then drops only that generated database.
-- **OpenAPI contract test** parses `docs/openapi.yaml` and checks central workflow paths.
-- **Workflow smoke test** (`pnpm smoke:workflow`) creates a disposable account/workspace and checks incident correlation, mock investigation/evidence, and the sample service's database recovery scenario. It requires the API, worker, runner, demo service, application PostgreSQL, and a reachable `DEMO_DATABASE_URL`; start services with `pnpm dev` first. It leaves synthetic records in the database. The smoke was run in PostgreSQL fallback mode and in the Docker Compose Redis/BullMQ mode.
-- **Playwright browser workflow** checks the public landing page, unauthenticated live-stream rejection, signup, workspace creation, last-owner demotion/removal protection, environment/service/deployment management, API-key creation and revocation, malformed telemetry rejection, ingestion idempotency and conflict handling, ingestion and investigation rate-limit responses, HTML/script log payload rendering as text, invitation acceptance as a viewer, viewer read-only controls, audit review, incident correlation, mock investigation, and recovery. It also creates an independent second account and verifies that cross-tenant project, incident, investigation, evidence, verification, audit, membership, and invitation reads are denied or return empty tenant-filtered collections; resource writes and key revocation are denied. It starts an isolated dev server with lower rate limits to exercise 429 responses. Recovery asserts `200 CHECKOUT_READY` after the sample service runs a real PostgreSQL `SELECT 1`. Keep ports 3000 and 4000–4200 free; both databases and valid local secrets must be ready.
-- **GitHub Actions** provisions PostgreSQL and Chromium, audits production dependencies, migrates a fresh database, and runs formatting, lint, type, Vitest, build, and browser checks. Hosted GitHub Actions have not been run for this workspace.
+For a separate service smoke test, start `pnpm dev` and run `pnpm smoke:workflow` in a second terminal. Keep the demo database separate from tenant data.
 
-Docker Compose, PostgreSQL 18, and Redis 7 were available for the final local run. The Compose validation used a separate project and host ports `55433`, `55434`, and `16379` because the default ports were already occupied. The five Node service images built successfully, default to the non-root `node` user, and the Compose smoke completed through Redis/BullMQ. The PostgreSQL outbox fallback and stale-lease recovery were also exercised. In a second isolated run, a poison job reached `failed:JOB_RETRIES_EXHAUSTED`; after Redis was stopped, a valid durable job stayed `processing` and reached `delivered` after Redis restarted. The isolated application PostgreSQL cluster used for the workspace tests listens on port 55432. The sample checkout uses a separate demo database and cannot read tenant data; its recovery scenario verifies that demo database only.
+## What the tests cover
 
-## Current verification record
+| Layer                         | Coverage                                                                                                                                                                                                                                               |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Domain and provider contracts | Redaction, fingerprints, lifecycle rules, citation validation, provider errors and token metadata, deterministic analysis of both synthetic cases                                                                                                      |
+| API contract                  | The method and path of each Fastify application handler in the routes and demo modules matches OpenAPI. Better Auth owns the wildcard identity routes. Separate tests check signed cursor parameters.                                                  |
+| PostgreSQL                    | Restricted role, tenant context and pooled connections, scoped keys and rotation, ingestion replay, correlation, recovery leases, retry caps, cancellation, activity isolation and record retention                                                    |
+| Account recovery              | A test transport captures the link. Checks compare responses for existing and unknown accounts, consume a token once, reject reuse, invalidate prior sessions and verify the new password.                                                             |
+| Public Chromium replay        | Keyboard activation, focus, reduced-motion preference, 360-pixel viewport, linked evidence, both configuration checks, reset, rejection of unregistered input and absence of workspace API calls                                                       |
+| Workspace Chromium workflow   | Onboarding, tenant boundaries, malformed and duplicate events, pagination, sign-out, invitation expiry and revocation, role restrictions, stream closure, retry success and rate limits, registered checks, JSON download, activity and owner deletion |
+| Recovery                      | In-memory logical dump, restore to a generated database, five matching row counts, forced row-level security and scoped runtime reads                                                                                                                  |
 
-On 2026-10-27, `pnpm install --frozen-lockfile`, `pnpm format:check`, `pnpm lint`, `pnpm typecheck`, `pnpm test` (45 tests across 11 files), `pnpm audit`, `pnpm audit --prod`, `pnpm build`, `pnpm db:migrate`, `pnpm db:verify-migrations`, `pnpm smoke:workflow`, and `pnpm e2e` passed. Tests include restricted-role PostgreSQL checks for RLS, pooled-connection context reset, API keys, ingestion idempotency, correlation boundaries, outbox recovery, and retention; six focused worker outbox authorization checks; and synthetic AI evaluation fixture validation. The browser journey also verified last-owner protection, rate-limit responses, untrusted log rendering, unauthenticated stream/runner rejection, key revocation, telemetry idempotency, viewer permissions, a two-account cross-tenant route matrix, incident correlation, mock investigation, controlled failure, and recovery verification. Docker validation additionally passed a complete five-image build earlier in the run, a rebuilt worker image after the outbox authorization change, isolated Compose startup, migration application, non-root identity checks, and the Redis/BullMQ workflow smoke. See `IMPLEMENTATION_STATUS.md` for the per-command evidence and environment limitations.
+The full CI workflow and its logs are available in [GitHub Actions](https://github.com/Zhir-Error/SignalForge/actions/workflows/ci.yml). CI uses PostgreSQL outbox polling. Previous local Compose work also exercised Redis, BullMQ, recovery from an unavailable queue and terminal poison jobs. Recheck the full container stack after image changes.
 
-The production build emits a warning that the Next.js plugin is not detected by the framework's build-time lint integration; the standalone `pnpm lint` check passes. The Docker images still include source files and development dependencies. Compose configures a read-only runner root, bounded no-exec `/tmp`, 128 MiB/0.5 CPU/64-PID limits, dropped capabilities, no-new-privileges, and an internal network. Docker inspection confirmed the effective resource, filesystem, capability, and network settings; write and external-egress probes were blocked while the registered recovery workflow passed. Equivalent production-host enforcement has not been tested. A live OpenAI request, hosted GitHub Actions, and external deployment were not run.
+## Query baseline
+
+On December 19, 2026, a Windows PostgreSQL 18 run used a local synthetic project containing three incidents and 37 events. The benchmark used one restricted-role connection and one tenant transaction. It discarded three warm-up executions, then timed 30 sequential executions of each query including the client round trip.
+
+| Query                          |  Median |     p95 | Observed plan                               |
+| ------------------------------ | ------: | ------: | ------------------------------------------- |
+| Latest incident page, limit 51 | 0.73 ms | 0.92 ms | Sequential scan on the small incident table |
+| Event count over 24 hours      | 0.48 ms | 0.89 ms | Index scan using `events_org_id_uq`         |
+
+These figures describe a small, warm development fixture. They do not establish throughput or production latency. Before setting targets, test representative tenant sizes, concurrent writes, cold caches and the expected pool size. Review the project/time indexes against those plans before tuning.

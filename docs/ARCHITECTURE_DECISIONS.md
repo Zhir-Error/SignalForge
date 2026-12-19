@@ -6,7 +6,7 @@
 
 ## ADR 002: Better Auth for identity
 
-**Status:** Accepted. Better Auth provides maintained email/password and database-backed sessions. The API rechecks session identity and current organization membership on protected operations. Email verification and password recovery delivery are not configured because no mail provider is available.
+**Status:** Accepted. Better Auth provides maintained email/password and database-backed sessions. The API rechecks session identity and current organization membership on protected operations. Account recovery is enabled when the API has a sender and Resend key. The client receives a generic response. Links use fragments and resetting the password invalidates prior sessions. Email verification on signup is still disabled.
 
 ## ADR 003: PostgreSQL outbox with optional Redis delivery
 
@@ -26,7 +26,7 @@
 
 ## ADR 007: Scope of the browser MVP
 
-**Status:** Accepted for the current delivery slice. The UI supports authentication, onboarding, incident review, investigations, verification, API keys, organization access, project environments/services/deployments, and audit review. Retention is a global environment setting; per-organization retention controls remain outstanding.
+**Status:** Accepted for the current delivery slice. The UI supports account recovery, onboarding, filtered incident review, investigations, verification, project activity, API keys, access control, resource management, JSON exports and audit review. Retention is a global environment setting; per-organization retention controls remain outstanding.
 
 ## ADR 008: Dependency security updates
 
@@ -38,7 +38,7 @@
 
 ## ADR 010: Public overview and authenticated workspace routes
 
-**Status:** Accepted. `/` presents the public product overview and `/app` serves the existing authenticated workspace. The overview links into registration/sign-in and explains the evidence, mock AI, and verification boundaries without showing synthetic operational metrics.
+**Status:** Accepted. `/` presents the public product overview and `/app` serves the existing authenticated workspace. The overview links to registration and a separate `/demo` replay. The public API creates transient synthetic fixtures and validates fixed sample configurations. It receives no database handle, external model or runner credentials.
 
 ## ADR 011: PostgreSQL-backed job recovery
 
