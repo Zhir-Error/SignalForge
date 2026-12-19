@@ -236,7 +236,12 @@ async function prepareInvestigation(
             ),
           ),
         )
-        .orderBy(asc(telemetryEvents.occurredAt))
+        // Preserve incident evidence when unrelated events fill the same time window.
+        .orderBy(
+          desc(eq(telemetryEvents.fingerprint, incident.fingerprint)),
+          asc(telemetryEvents.occurredAt),
+          asc(telemetryEvents.id),
+        )
         .limit(30);
       const deploymentsWhere = [
         eq(deployments.organizationId, job.organizationId),
@@ -284,6 +289,7 @@ async function prepareInvestigation(
               contentHash: createHash("sha256").update(content).digest("hex"),
               attributes: redactAttributes({
                 ...event.attributes,
+                matchesIncident: event.fingerprint === incident.fingerprint,
                 severity: event.severity,
                 traceId: event.traceId,
                 spanId: event.spanId,

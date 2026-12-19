@@ -56,28 +56,57 @@ export class MockInvestigationProvider implements InvestigationProvider {
   ): Promise<ProviderResponse> {
     if (signal.aborted)
       throw new DOMException("Investigation cancelled", "AbortError");
-    const ids = input.evidence.slice(0, 3).map((item) => item.id);
-    const hasDbFailure = input.evidence.some((item) =>
+    const events = input.evidence.filter(
+      (item) =>
+        item.sourceType === "telemetry_event" &&
+        item.attributes.matchesIncident !== false,
+    );
+    const failures = events.filter((item) =>
+      /error|fail|refused|ECONNREFUSED|not configured|unavailable|timeout/i.test(
+        item.content,
+      ),
+    );
+    const relevant = failures.length
+      ? failures
+      : events.filter(
+          (item) => !/healthy|passed|succeeded/i.test(item.content),
+        );
+    const dbFailures = failures.filter((item) =>
       /database|connection|ECONNREFUSED/i.test(item.content),
     );
+    const validationErrors = failures.filter((item) =>
+      /validation/i.test(item.content),
+    );
+    const hasDbFailure = dbFailures.length > 0;
+    const support = hasDbFailure
+      ? dbFailures
+      : validationErrors.length
+        ? validationErrors
+        : relevant;
+    const ids = support.slice(0, 3).map((item) => item.id);
     const output: InvestigationResult = {
       summary:
         "Simulated investigation based on the persisted evidence package. Review the cited source records before acting.",
       hypotheses:
-        input.evidence.length === 0
+        ids.length === 0
           ? []
           : [
               {
                 claim: hasDbFailure
                   ? "The sample service may be using unavailable database connection settings."
-                  : "The incident may be related to the application failure recorded in the evidence.",
+                  : validationErrors.length
+                    ? "A request validation rule may have rejected the submitted data."
+                    : "The incident may be related to the application failure recorded in the evidence.",
                 rationale:
                   "This deterministic demo provider selected the hypothesis from the available synthetic event text. It is not a live model diagnosis.",
                 confidence: "low",
                 supportingEvidenceIds: ids,
                 contradictingEvidenceIds: [],
-                proposedCheck:
-                  "Run the registered recovery-check scenario and inspect its recorded assertions.",
+                proposedCheck: hasDbFailure
+                  ? "Run the registered recovery-check scenario and inspect its recorded assertions."
+                  : validationErrors.length
+                    ? "Compare the failing request fields with the current validation rules using a synthetic request."
+                    : "Compare the recorded failure with a known successful request.",
               },
             ],
       limitations: [

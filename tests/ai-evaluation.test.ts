@@ -1,3 +1,5 @@
+import { MockInvestigationProvider } from "../packages/ai-investigator/src/index.js";
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import { validateInvestigationCitations } from "../packages/domain/src/index.js";
@@ -110,4 +112,67 @@ describe("synthetic AI evaluation cases", () => {
       ),
     ).toThrow("INVALID_EVIDENCE_REFERENCE");
   });
+});
+
+it("runs the deterministic provider on the checkout and billing fixtures without citing distractors", async () => {
+  const examples = JSON.parse(
+    await readFile(
+      new URL("./fixtures/investigation-evaluation.json", import.meta.url),
+      "utf8",
+    ),
+  ) as Array<{
+    id: string;
+    allowedEvidenceIds: string[];
+    evidence: Array<{
+      id: string;
+      type: string;
+      occurredAt: string;
+      content: string;
+      attributes: Record<string, string>;
+    }>;
+  }>;
+  const provider = new MockInvestigationProvider();
+  for (const example of examples) {
+    const first = example.evidence[0]!;
+    const evidence = example.evidence.map((e) => ({
+      ...e,
+      sourceType: e.type,
+      contentHash: createHash("sha256").update(e.content).digest("hex"),
+    }));
+    const response = await provider.investigate(
+      {
+        investigationId: example.id,
+        incident: {
+          id: example.id,
+          title: first.content,
+          severity: "error",
+          firstSeenAt: first.occurredAt,
+          lastSeenAt: first.occurredAt,
+          fingerprint: "synthetic",
+        },
+        evidence,
+        deploymentContext: [],
+      },
+      new AbortController().signal,
+    );
+    const result = validateInvestigationCitations(
+      response.output,
+      new Set(example.allowedEvidenceIds),
+    );
+    const finding = result.hypotheses[0]!;
+    if (example.id === "checkout-database-unavailable-v1") {
+      expect(finding.claim).toMatch(/database/);
+      expect(finding.supportingEvidenceIds).toEqual([
+        first.id,
+        evidence[2]!.id,
+      ]);
+    } else if (example.id === "deployment-timing-distractor-v1") {
+      expect(finding.claim).toMatch(/validation/);
+      expect(finding.supportingEvidenceIds).toEqual([first.id]);
+      expect(finding.proposedCheck).not.toMatch(/checkout/);
+    }
+    expect(result.limitations.join(" ")).toContain(
+      "does not establish causation",
+    );
+  }
 });

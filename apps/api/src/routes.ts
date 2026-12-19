@@ -2630,17 +2630,15 @@ export async function registerRoutes(
                 eq(investigations.organizationId, organizationId),
               ),
             );
-          await tx
-            .insert(auditLogs)
-            .values({
-              organizationId,
-              actorUserId: member.actor.userId,
-              action: "investigation.deleted",
-              resourceType: "investigation",
-              resourceId: id,
-              requestId: request.id,
-              metadata: { status: row.status },
-            });
+          await tx.insert(auditLogs).values({
+            organizationId,
+            actorUserId: member.actor.userId,
+            action: "investigation.deleted",
+            resourceType: "investigation",
+            resourceId: id,
+            requestId: request.id,
+            metadata: { status: row.status },
+          });
         },
       );
       return success(request, { id, deleted: true });

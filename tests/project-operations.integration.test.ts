@@ -33,30 +33,26 @@ describe.skipIf(!process.env.DATABASE_URL)("project operations", () => {
       role: "owner" as const,
     };
     try {
-      await db.db
-        .insert(organizations)
-        .values({
-          id: organizationId,
-          name: "Activity",
-          slug: "ops-" + organizationId,
-        });
+      await db.db.insert(organizations).values({
+        id: organizationId,
+        name: "Activity",
+        slug: "ops-" + organizationId,
+      });
       await db.withTenant("ops", organizationId, async (tx) => {
         await tx.insert(projects).values([
           { id: projectId, organizationId, name: "Checkout", slug: "checkout" },
           { id: otherId, organizationId, name: "Other", slug: "other" },
         ]);
-        await tx
-          .insert(incidents)
-          .values({
-            id: incidentId,
-            organizationId,
-            projectId,
-            title: "Fixture",
-            firstSeenAt: old,
-            lastSeenAt: now,
-            groupingVersion: "v1",
-            fingerprint: "a".repeat(64),
-          });
+        await tx.insert(incidents).values({
+          id: incidentId,
+          organizationId,
+          projectId,
+          title: "Fixture",
+          firstSeenAt: old,
+          lastSeenAt: now,
+          groupingVersion: "v1",
+          fingerprint: "a".repeat(64),
+        });
         const base = {
           organizationId,
           incidentId,

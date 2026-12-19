@@ -1,3 +1,4 @@
+import ts from "typescript";
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
@@ -124,4 +125,45 @@ describe("OpenAPI contract", () => {
         ?.responses,
     ).toHaveProperty("409");
   });
+});
+
+it("keeps every registered application method and path in sync with OpenAPI", async () => {
+  const documented = parse(
+    await readFile(new URL("../docs/openapi.yaml", import.meta.url), "utf8"),
+  ).paths as Record<string, Record<string, unknown>>;
+  const methods = new Set(["get", "post", "patch", "delete", "put"]);
+  const operations = Object.entries(documented)
+    .filter(([path]) => !path.startsWith("/api/auth/"))
+    .flatMap(([path, entry]) =>
+      Object.keys(entry)
+        .filter((m) => methods.has(m))
+        .map((m) => m + " " + path),
+    );
+  const routes: string[] = [];
+  function visit(node: ts.Node) {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression)
+    ) {
+      const name = node.expression.name.text;
+      const first = node.arguments[0];
+      if (
+        methods.has(name) &&
+        node.expression.expression.getText() === "app" &&
+        first &&
+        ts.isStringLiteral(first)
+      ) {
+        routes.push(name + " " + first.text.replace(/:(\w+)/g, "{$1}"));
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+  for (const file of ["routes.ts", "demo.ts"]) {
+    const source = await readFile(
+      new URL("../apps/api/src/" + file, import.meta.url),
+      "utf8",
+    );
+    visit(ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true));
+  }
+  expect(routes.sort()).toEqual(operations.sort());
 });
