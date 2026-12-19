@@ -643,6 +643,41 @@ test("a user can complete the incident workflow without cross-tenant access", as
       "Expected 503 DATABASE_CONNECTION_FAILED; got 503 503 DATABASE_CONNECTION_FAILED",
     ),
   ).toBeVisible();
+  const downloadPromise = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Export investigation" }).click();
+  const download = await downloadPromise;
+  expect(download.suggestedFilename()).toBe(
+    "investigation-" + failedId + ".json",
+  );
+  const activityResponse = page.waitForResponse((r) =>
+    r.url().endsWith("/" + ownerProjectId + "/activity"),
+  );
+  await page.getByRole("button", { name: "Activity", exact: true }).click();
+  const activity = await activityResponse;
+  expect(activity.status(), await activity.text()).toBe(200);
+  const snapshot = (await activity.json()).data;
+  expect(snapshot.hours).toHaveLength(24);
+  expect(snapshot).toMatchObject({
+    investigations: 2,
+    simulated: 2,
+    passed: 2,
+    runnerErrors: 0,
+  });
+  await page.getByText("Hourly counts", { exact: true }).click();
+  await expect(page.getByRole("table").getByRole("row")).toHaveCount(25);
+  await page.getByRole("button", { name: "Incidents", exact: true }).click();
+  await expect(page.getByText("Live updates connected")).toBeVisible({
+    timeout: 15000,
+  });
+  const filterRequest = page.waitForResponse((r) =>
+    r.url().includes("/incidents?limit=50&severity=error"),
+  );
+  await page.getByLabel("Severity", { exact: true }).selectOption("error");
+  expect((await filterRequest).status()).toBe(200);
+  await page.getByRole("button", { name: "Return to live incidents" }).click();
+  await expect(page.getByText("Live updates connected")).toBeVisible({
+    timeout: 15000,
+  });
   const unauthenticatedScenario = await page.request.get(
     "http://localhost:4100/internal/scenarios/recovery-check",
   );
@@ -818,6 +853,11 @@ test("a user can complete the incident workflow without cross-tenant access", as
     { headers: { "x-organization-id": viewerOrganizationId }, data: {} },
   );
   expect(viewerWriteAttempt.status()).toBe(403);
+  const deleteUrl = "http://localhost:4000/v1/investigations/" + failedId;
+  const viewerDeletion = await invitePage.request.delete(deleteUrl, {
+    headers: { "x-organization-id": viewerOrganizationId },
+  });
+  expect(viewerDeletion.status()).toBe(403);
   const viewerCancellationAttempt = await invitePage.request.post(
     `http://localhost:4000/v1/investigations/${ownerInvestigationId}/cancel`,
     { headers: { "x-organization-id": viewerOrganizationId } },
@@ -1054,6 +1094,7 @@ test("a user can complete the incident workflow without cross-tenant access", as
     `/v1/projects/${ownerProjectId}/services`,
     `/v1/projects/${ownerProjectId}/api-keys`,
     `/v1/projects/${ownerProjectId}/deployments`,
+    `/v1/projects/${ownerProjectId}/activity`,
     `/v1/projects/${ownerProjectId}/incidents?limit=10`,
     `/v1/projects/${ownerProjectId}/stream?organizationId=${isolatedOrganizationId}`,
     `/v1/projects/${ownerProjectId}/test-scenarios`,
@@ -1207,6 +1248,39 @@ test("a user can complete the incident workflow without cross-tenant access", as
   expect(await limitedRetry.json()).toMatchObject({
     error: { code: "RATE_LIMITED" },
   });
+  const foreignDeletion = await isolatedTenantPage.request.delete(deleteUrl, {
+    headers: secondTenantHeaders,
+  });
+  expect(foreignDeletion.status()).toBe(404);
+  const headers = { "x-organization-id": createdOrganizationId };
+  expect((await page.request.delete(deleteUrl, { headers })).status()).toBe(
+    200,
+  );
+  expect((await page.request.get(deleteUrl, { headers })).status()).toBe(404);
+  const afterDelete = await page.request.get(deleteUrl + "/evidence", {
+    headers,
+  });
+  expect((await afterDelete.json()).data).toEqual([]);
+  const history = await page.request.get(
+    "http://localhost:4000/v1/audit?organizationId=" +
+      createdOrganizationId +
+      "&limit=100",
+  );
+  const audits = (await history.json()).data;
+  expect(audits).toContainEqual(
+    expect.objectContaining({
+      action: "investigation.deleted",
+      resourceId: failedId,
+    }),
+  );
+  expect(audits).toContainEqual(
+    expect.objectContaining({
+      action: "verification.completed",
+      resourceId: ownerVerificationId,
+      requestId: verificationStartPayload.requestId,
+    }),
+  );
+  expect(JSON.stringify(audits)).not.toContain(revokedInvitationToken);
   await isolatedTenantContext.close();
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible(

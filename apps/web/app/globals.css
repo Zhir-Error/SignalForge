@@ -1481,6 +1481,41 @@ a {
     border-radius: 11px;
   }
 }
+@media (max-width: 600px) {
+  .workspace header > div {
+    height: auto;
+    gap: 10px;
+    padding: 12px 14px;
+    flex-wrap: wrap;
+  }
+  .workspace header > div > div:last-child {
+    flex: 1;
+    justify-content: flex-end;
+    min-width: 190px;
+  }
+  .workspace #org-select {
+    width: 100%;
+    min-width: 0;
+  }
+  .workspace header button {
+    white-space: nowrap;
+  }
+  .workspace #project-select {
+    max-width: 100%;
+  }
+  .workspace .panel {
+    overflow-wrap: anywhere;
+    min-width: 0;
+  }
+  .workspace .panel > div:first-child {
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+  .workspace .nav-button,
+  .workspace .button-secondary {
+    min-height: 40px;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

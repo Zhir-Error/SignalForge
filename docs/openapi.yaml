@@ -23,6 +23,77 @@ tags:
   - name: Verification
   - name: Audit
 paths:
+  /v1/auth/features:
+    get:
+      tags: [Authentication]
+      summary: Check whether account recovery is enabled
+      operationId: authFeatures
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+  /api/auth/request-password-reset:
+    post:
+      tags: [Authentication]
+      summary: Request a recovery link
+      operationId: requestPasswordReset
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, format: email }
+      responses:
+        "200": { description: Generic response for unknown and known accounts. }
+        "400": { description: Invalid email or recovery disabled. }
+        "429": { description: Rate limited. }
+  /api/auth/reset-password:
+    post:
+      tags: [Authentication]
+      summary: Consume a recovery token and invalidate prior sessions
+      operationId: resetPassword
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, newPassword]
+              properties:
+                token: { type: string, writeOnly: true }
+                newPassword:
+                  {
+                    type: string,
+                    minLength: 12,
+                    maxLength: 128,
+                    writeOnly: true,
+                  }
+      responses:
+        "200": { description: Password changed. }
+        "400": { description: Invalid password or expired or consumed token. }
+  /v1/demo:
+    get:
+      tags: [Incidents]
+      summary: Create an isolated synthetic sample with validated mock citations
+      operationId: getDemo
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+        "429": { $ref: "#/components/responses/Error" }
+  /v1/demo/check/{scenario}:
+    post:
+      tags: [Verification]
+      summary: Validate fixed sample checkout settings without accessing a database
+      operationId: checkDemo
+      parameters:
+        - name: scenario
+          in: path
+          required: true
+          schema: { type: string, enum: [known-failure, recovery-check] }
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+        "400": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
   /health:
     get:
       tags: [Health]
@@ -173,9 +244,9 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
     post:
       tags: [Organizations]
-      summary: Create an invitation and return a one-time invitation token
+      summary: Create an invitation by email or manual link
       operationId: createInvitation
-      description: Email delivery is manual; the API returns a token for link creation.
+      description: Delivery is email when accepted by the provider. Manual or failed delivery returns a one-time token for link sharing.
       security: [{ sessionCookie: [] }, { secureSessionCookie: [] }]
       requestBody:
         required: true
@@ -486,6 +557,19 @@ paths:
       responses:
         "202": { $ref: "#/components/responses/Accepted" }
         "403": { $ref: "#/components/responses/Error" }
+  /v1/projects/{projectId}/activity:
+    get:
+      tags: [Projects]
+      operationId: projectActivity
+      summary: Get 24 hourly telemetry buckets, job totals and query duration
+      security: [{ sessionCookie: [] }, { secureSessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/ProjectId"
+        - $ref: "#/components/parameters/OrganizationHeader"
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /v1/projects/{projectId}/incidents:
     get:
       tags: [Incidents]
@@ -612,6 +696,20 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
   /v1/investigations/{investigationId}:
+    delete:
+      tags: [Investigations]
+      operationId: deleteInvestigation
+      summary: Delete a terminal investigation and its evidence as an organization owner
+      security: [{ sessionCookie: [] }, { secureSessionCookie: [] }]
+      parameters:
+        - $ref: "#/components/parameters/InvestigationId"
+        - $ref: "#/components/parameters/OrganizationHeader"
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
     get:
       tags: [Investigations]
       summary: Get investigation status and summary

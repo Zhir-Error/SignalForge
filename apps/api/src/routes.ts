@@ -60,6 +60,7 @@ import {
 } from "./security.js";
 import { createProjectKey, authenticateProjectKey } from "./key-auth.js";
 import { rotateProjectKey } from "./api-keys.js";
+import { projectActivity } from "./activity.js";
 import { config } from "./config.js";
 import { ingestTelemetry } from "./ingestion.js";
 import {
@@ -1997,6 +1998,21 @@ export async function registerRoutes(
     },
   );
 
+  app.get<{ Params: ProjectParams }>(
+    "/v1/projects/:projectId/activity",
+    async (request) => {
+      const { member, project } = await projectContext(
+        request,
+        dependencies,
+        request.params.projectId,
+      );
+      return success(
+        request,
+        await projectActivity(database, member, project.id),
+      );
+    },
+  );
+
   app.get<{
     Params: ProjectParams;
     Querystring: {
@@ -2504,6 +2520,7 @@ export async function registerRoutes(
             organizationId,
             topic: "investigation.run",
             payload: {
+              requestId: request.id,
               investigationId: investigation.id,
               incidentId,
               projectId: incident.projectId,
@@ -2562,6 +2579,71 @@ export async function registerRoutes(
           "The requested resource was not found.",
         );
       return success(request, row);
+    },
+  );
+
+  app.delete<{ Params: InvestigationParams }>(
+    "/v1/investigations/:investigationId",
+    async (request) => {
+      const id = requireUuid(request.params.investigationId);
+      const organizationId = organizationHeader(request);
+      const member = await requireMember(
+        request,
+        auth,
+        database,
+        organizationId,
+      );
+      requireRole(member, "owner");
+      await database.withTenant(
+        member.actor.userId,
+        organizationId,
+        async (tx) => {
+          const [row] = await tx
+            .select({ status: investigations.status })
+            .from(investigations)
+            .where(
+              and(
+                eq(investigations.id, id),
+                eq(investigations.organizationId, organizationId),
+              ),
+            )
+            .for("update")
+            .limit(1);
+          if (!row)
+            throw new ApiError(
+              404,
+              "RESOURCE_NOT_FOUND",
+              "The requested resource was not found.",
+            );
+          if (!["completed", "failed", "cancelled"].includes(row.status))
+            throw new ApiError(
+              409,
+              "INVESTIGATION_ACTIVE",
+              "Wait for this investigation to finish before deleting it.",
+            );
+          // Cascading foreign keys remove the snapshot, hypotheses and their references together.
+          await tx
+            .delete(investigations)
+            .where(
+              and(
+                eq(investigations.id, id),
+                eq(investigations.organizationId, organizationId),
+              ),
+            );
+          await tx
+            .insert(auditLogs)
+            .values({
+              organizationId,
+              actorUserId: member.actor.userId,
+              action: "investigation.deleted",
+              resourceType: "investigation",
+              resourceId: id,
+              requestId: request.id,
+              metadata: { status: row.status },
+            });
+        },
+      );
+      return success(request, { id, deleted: true });
     },
   );
 
@@ -2806,6 +2888,7 @@ export async function registerRoutes(
             organizationId,
             topic: "verification.run",
             payload: {
+              requestId: request.id,
               runId: created.id,
               incidentId,
               scenarioId: scenario.id,

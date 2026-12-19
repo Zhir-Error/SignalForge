@@ -63,6 +63,13 @@ const environment = z
       .min(1024)
       .max(1_000_000)
       .default(65_536),
+    EVIDENCE_RETENTION_DAYS: z.coerce
+      .number()
+      .int()
+      .min(0)
+      .max(3650)
+      .default(0),
+    AUDIT_RETENTION_DAYS: z.coerce.number().int().min(0).max(3650).default(0),
     TELEMETRY_RETENTION_DAYS: z.coerce
       .number()
       .int()
@@ -93,6 +100,7 @@ const investigationJobSchema = z
     incidentId: z.string().uuid(),
     projectId: z.string().uuid(),
     organizationId: z.string().uuid(),
+    requestId: z.string().max(100).optional(),
   })
   .strict();
 const verificationJobSchema = z
@@ -102,6 +110,7 @@ const verificationJobSchema = z
     scenarioId: z.string().uuid(),
     projectId: z.string().uuid(),
     organizationId: z.string().uuid(),
+    requestId: z.string().max(100).optional(),
   })
   .strict();
 const queueJobSchema = z
@@ -369,12 +378,13 @@ async function runInvestigation(raw: unknown): Promise<void> {
   } catch (error) {
     clearTimeout(timeout);
     const transient =
-      error instanceof Error &&
-      [
-        "PROVIDER_RATE_LIMITED",
-        "PROVIDER_REQUEST_FAILED",
-        "PROVIDER_INVALID_RESPONSE",
-      ].includes(error.message);
+      controller.signal.aborted ||
+      (error instanceof Error &&
+        [
+          "PROVIDER_RATE_LIMITED",
+          "PROVIDER_REQUEST_FAILED",
+          "PROVIDER_INVALID_RESPONSE",
+        ].includes(error.message));
     await database.withTenant(
       "signalforge-worker",
       job.organizationId,
@@ -397,8 +407,7 @@ async function runInvestigation(raw: unknown): Promise<void> {
           );
       },
     );
-    if (transient || controller.signal.aborted)
-      throw new Error("PROVIDER_RETRYABLE_FAILURE");
+    if (transient) throw new Error("PROVIDER_RETRYABLE_FAILURE");
     return;
   } finally {
     clearTimeout(timeout);
@@ -500,6 +509,7 @@ async function runInvestigation(raw: unknown): Promise<void> {
         organizationId: job.organizationId,
         actorUserId: null,
         action: "investigation.completed",
+        requestId: job.requestId ?? null,
         resourceType: "investigation",
         resourceId: job.investigationId,
         metadata: {
@@ -584,6 +594,7 @@ async function runVerification(raw: unknown): Promise<void> {
         signal: controller.signal,
         headers: {
           authorization: `Bearer ${environment.VERIFICATION_RUNNER_SECRET}`,
+          ...(job.requestId ? { "x-request-id": job.requestId } : {}),
           "content-type": "application/json",
         },
         body: JSON.stringify({
@@ -642,6 +653,7 @@ async function runVerification(raw: unknown): Promise<void> {
           organizationId: job.organizationId,
           actorUserId: null,
           action: "verification.completed",
+          requestId: job.requestId ?? null,
           resourceType: "verification_run",
           resourceId: job.runId,
           metadata: {
@@ -681,6 +693,27 @@ async function runVerification(raw: unknown): Promise<void> {
 }
 
 async function processJob(topic: string, payload: unknown): Promise<void> {
+  const requestId = (payload as { requestId?: unknown } | null)?.requestId;
+  const start = performance.now();
+  let outcome = "retry_or_error";
+  try {
+    await executeJob(topic, payload);
+    outcome = "processed";
+  } finally {
+    logger.info(
+      JSON.stringify({
+        topic,
+        requestId:
+          typeof requestId === "string" && /^[0-9a-f-]{36}$/i.test(requestId)
+            ? requestId
+            : null,
+        durationMs: Math.round(performance.now() - start),
+        outcome,
+      }),
+    );
+  }
+}
+async function executeJob(topic: string, payload: unknown): Promise<void> {
   if (topic === "event.correlation") return correlateEvent(database, payload);
   if (topic === "investigation.run") return runInvestigation(payload);
   if (topic === "verification.run") return runVerification(payload);
@@ -906,7 +939,14 @@ const runRetention = async () => {
   if (retentionRunning) return;
   retentionRunning = true;
   try {
-    await purgeExpiredTelemetry(database, environment.TELEMETRY_RETENTION_DAYS);
+    await purgeExpiredTelemetry(
+      database,
+      environment.TELEMETRY_RETENTION_DAYS,
+      {
+        evidenceDays: environment.EVIDENCE_RETENTION_DAYS,
+        auditDays: environment.AUDIT_RETENTION_DAYS,
+      },
+    );
   } catch {
     logger.error("telemetry retention batch failed");
   } finally {

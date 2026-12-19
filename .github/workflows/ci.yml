@@ -93,3 +93,9 @@ jobs:
           NODE_ENV: production
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm e2e
+      - name: Measure tenant queries against the browser fixture
+        run: pnpm db:measure
+      - name: Restore synthetic data and verify row-level isolation
+        run: pnpm db:restore-drill
+        env:
+          POSTGRES_TEST_CONTAINER: ${{ job.services.postgres.id }}

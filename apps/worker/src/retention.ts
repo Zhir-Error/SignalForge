@@ -10,11 +10,14 @@ import {
 } from "@signalforge/db";
 import type { createDatabase } from "@signalforge/db";
 
+import { purgeExpiredRecords } from "./record-retention.js";
+
 type WorkerDatabase = ReturnType<typeof createDatabase>;
 
 export async function purgeExpiredTelemetry(
   database: WorkerDatabase,
   retentionDays: number,
+  policy = { evidenceDays: 0, auditDays: 0 },
 ): Promise<void> {
   const cutoff = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000);
   const tenantRows = await database.db
@@ -22,6 +25,7 @@ export async function purgeExpiredTelemetry(
     .from(organizations);
 
   for (const tenant of tenantRows) {
+    await purgeExpiredRecords(database, tenant.id, policy);
     for (let batch = 0; batch < 20; batch += 1) {
       const removed = await database.withTenant(
         "signalforge-retention",

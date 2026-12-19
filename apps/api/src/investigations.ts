@@ -210,6 +210,7 @@ export async function retryFailedInvestigation(
         organizationId: input.organizationId,
         topic: "investigation.run",
         payload: {
+          requestId: input.requestId,
           investigationId: existing.id,
           incidentId: existing.incidentId,
           projectId: incident.projectId,

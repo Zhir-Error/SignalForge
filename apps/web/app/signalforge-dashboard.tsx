@@ -1,7 +1,15 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import {
+  FormEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { z } from "zod";
+import { ProjectActivity } from "./project-activity";
 import { SignalForgeLogo } from "./signalforge-logo";
 
 type Actor = { userId: string; email: string; displayName: string };
@@ -142,6 +150,17 @@ type OrganizationInvitation = {
 };
 type OneTimeKey = { plaintext: string; name: string };
 
+function downloadJson(filename: string, data: unknown) {
+  const href = URL.createObjectURL(
+    new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }),
+  );
+  const link = document.createElement("a");
+  link.href = href;
+  link.download = filename;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(href), 1000);
+}
+
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
@@ -221,6 +240,21 @@ export default function Dashboard() {
   const [organizationId, setOrganizationId] = useState("");
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectId, setProjectId] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
+  const [severityFilter, setSeverityFilter] = useState("");
+  const [cursors, setCursors] = useState<string[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const cursor = cursors.at(-1);
+  const filtered = Boolean(statusFilter || severityFilter || cursor);
+  const detailVersion = useRef(0);
+  const listVersion = useRef(0);
+  function resetPage() {
+    setCursors([]);
+    setNextCursor(null);
+    setIncidentId("");
+    setDetail(null);
+    setIncidents([]);
+  }
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [incidentId, setIncidentId] = useState("");
   const [detail, setDetail] = useState<IncidentDetail | null>(null);
@@ -247,7 +281,7 @@ export default function Dashboard() {
   const [projectFormOpen, setProjectFormOpen] = useState(false);
   const [oneTimeKey, setOneTimeKey] = useState<OneTimeKey | null>(null);
   const [view, setView] = useState<
-    "incidents" | "keys" | "access" | "resources" | "audit"
+    "incidents" | "activity" | "keys" | "access" | "resources" | "audit"
   >("incidents");
   const [authMode, setAuthMode] = useState<"sign-in" | "sign-up">("sign-in");
   const [busy, setBusy] = useState(false);
@@ -266,6 +300,30 @@ export default function Dashboard() {
     () => projects.find((item) => item.id === projectId) ?? null,
     [projects, projectId],
   );
+
+  useEffect(() => {
+    if (!organization) return;
+    const sync = () => {
+      const key = window.location.hash.slice(1);
+      if (
+        key === "activity" ||
+        key === "resources" ||
+        key === "keys" ||
+        (key === "access" && organization.role !== "viewer") ||
+        (key === "audit" && ["admin", "owner"].includes(organization.role))
+      )
+        setView(key);
+      else setView("incidents");
+    };
+    sync();
+    window.addEventListener("hashchange", sync);
+    return () => window.removeEventListener("hashchange", sync);
+  }, [organization]);
+
+  function navigate(next: typeof view) {
+    window.location.hash = next;
+    setView(next);
+  }
 
   const loadSession = useCallback(async () => {
     setLoading(true);
@@ -334,46 +392,86 @@ export default function Dashboard() {
       setIncidents([]);
       return;
     }
-    const rows = await apiRequest<Incident[]>(
-      `/v1/projects/${projectId}/incidents?limit=50`,
+    const version = ++listVersion.current;
+    const params = new URLSearchParams({ limit: "50" });
+    if (statusFilter) params.set("status", statusFilter);
+    if (severityFilter) params.set("severity", severityFilter);
+    if (cursor) params.set("cursor", cursor);
+    const result = await apiRequest<{
+      data: Incident[];
+      page: { nextCursor: string | null };
+    }>(
+      "/v1/projects/" + projectId + "/incidents?" + params,
       {},
       organizationId,
+      false,
     );
+    if (version !== listVersion.current) return;
+    const rows = result.data;
+    setNextCursor(result.page.nextCursor);
     setIncidents(rows);
     setIncidentId((current) =>
       rows.some((item) => item.id === current) ? current : (rows[0]?.id ?? ""),
     );
-  }, [organizationId, projectId]);
+  }, [organizationId, projectId, statusFilter, severityFilter, cursor]);
 
   useEffect(() => {
     if (!projectId || view !== "incidents") return;
     let cancelled = false;
-    const stream = new EventSource(
-      `/v1/projects/${projectId}/stream?organizationId=${encodeURIComponent(organizationId)}`,
-      { withCredentials: true },
-    );
-    stream.onopen = () => {
-      if (!cancelled) setLiveConnected(true);
-    };
-    stream.onerror = () => {
-      if (!cancelled) setLiveConnected(false);
-    };
-    stream.onmessage = (event) => {
-      try {
-        const parsed = liveIncidentSchema.safeParse(
-          JSON.parse(event.data) as unknown,
+    const stream = filtered
+      ? null
+      : new EventSource(
+          "/v1/projects/" +
+            projectId +
+            "/stream?organizationId=" +
+            encodeURIComponent(organizationId),
+          { withCredentials: true },
         );
-        if (!parsed.success || cancelled) return;
-        setIncidents(parsed.data.incidents);
-        setIncidentId((current) =>
-          parsed.data.incidents.some((item) => item.id === current)
-            ? current
-            : (parsed.data.incidents[0]?.id ?? ""),
-        );
-      } catch {
+    if (stream) {
+      stream.onopen = () => {
+        if (!cancelled) setLiveConnected(true);
+      };
+      stream.onerror = () => {
+        if (cancelled) return;
         setLiveConnected(false);
-      }
-    };
+        // A session or membership can be revoked while EventSource is open.
+        void fetch("/v1/projects/" + projectId, {
+          headers: { "x-organization-id": organizationId },
+          cache: "no-store",
+        })
+          .then((response) => {
+            if (cancelled) return;
+            if (response.status === 401) window.location.replace("/app");
+            if (response.status === 403 || response.status === 404) {
+              stream.close();
+              setOneTimeKey(null);
+              setInvitationLink("");
+              setDetail(null);
+              setIncidents([]);
+              setIncidentId("");
+              setProjects([]);
+              setProjectId("");
+              void loadSession();
+            }
+          })
+          .catch(() => {});
+      };
+      stream.onmessage = (event) => {
+        if (cancelled) return;
+        try {
+          const parsed = liveIncidentSchema.safeParse(JSON.parse(event.data));
+          if (!parsed.success) return;
+          setIncidents(parsed.data.incidents);
+          setIncidentId((current) =>
+            parsed.data.incidents.some((item) => item.id === current)
+              ? current
+              : (parsed.data.incidents[0]?.id ?? ""),
+          );
+        } catch {
+          setLiveConnected(false);
+        }
+      };
+    }
     const refresh = () => {
       void refreshIncidents().catch((cause: unknown) => {
         if (!cancelled)
@@ -389,12 +487,21 @@ export default function Dashboard() {
     return () => {
       cancelled = true;
       setLiveConnected(false);
-      stream.close();
+      listVersion.current++;
+      stream?.close();
       window.clearInterval(timer);
     };
-  }, [organizationId, projectId, view, refreshIncidents]);
+  }, [
+    organizationId,
+    projectId,
+    view,
+    refreshIncidents,
+    filtered,
+    loadSession,
+  ]);
 
   const refreshDetail = useCallback(async () => {
+    const version = ++detailVersion.current;
     if (!incidentId || !organizationId) {
       setDetail(null);
       return;
@@ -417,10 +524,8 @@ export default function Dashboard() {
           organizationId,
         ),
       ]);
-    setDetail(incidentData);
-    setVerifications(verificationRows);
+    if (version !== detailVersion.current) return;
     const newest = investigationRows[0];
-    setActiveInvestigation(newest ?? null);
     if (newest) {
       const [investigation, evidenceRows, hypothesisRows] = await Promise.all([
         apiRequest<Investigation>(
@@ -439,13 +544,17 @@ export default function Dashboard() {
           organizationId,
         ),
       ]);
+      if (version !== detailVersion.current) return;
       setActiveInvestigation(investigation);
       setEvidence(evidenceRows);
       setHypotheses(hypothesisRows);
     } else {
+      setActiveInvestigation(null);
       setEvidence([]);
       setHypotheses([]);
     }
+    setDetail(incidentData);
+    setVerifications(verificationRows);
   }, [incidentId, organizationId]);
 
   useEffect(() => {
@@ -519,6 +628,7 @@ export default function Dashboard() {
   }, [incidentEventsCursor, incidentEventsLoading, incidentId, organizationId]);
 
   useEffect(() => {
+    setDetail(null);
     if (!incidentId || view !== "incidents") return;
     let cancelled = false;
     const refresh = () => {
@@ -535,6 +645,7 @@ export default function Dashboard() {
     const timer = window.setInterval(refresh, 3000);
     return () => {
       cancelled = true;
+      detailVersion.current++;
       window.clearInterval(timer);
     };
   }, [incidentId, view, refreshDetail]);
@@ -732,6 +843,7 @@ export default function Dashboard() {
         `/v1/projects?organizationId=${encodeURIComponent(organizationId)}`,
       );
       setProjects(rows);
+      resetPage();
       setProjectId(created.id);
       setProjectFormOpen(false);
       setMessage(
@@ -863,9 +975,11 @@ export default function Dashboard() {
       setMessage(
         "Synthetic checkout failure recorded. The incident will appear after event correlation runs.",
       );
-      window.setTimeout(() => {
-        void refreshIncidents();
-      }, 1000);
+      if (filtered) {
+        resetPage();
+        setStatusFilter("");
+        setSeverityFilter("");
+      }
     } catch (cause) {
       setError(
         cause instanceof Error
@@ -897,6 +1011,38 @@ export default function Dashboard() {
         cause instanceof Error
           ? cause.message
           : "Investigation could not be queued.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteInvestigation(id: string) {
+    if (
+      !window.confirm(
+        "Permanently delete this investigation, its evidence and hypotheses? The original telemetry and audit trail will remain.",
+      )
+    )
+      return;
+    setBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      await apiRequest(
+        "/v1/investigations/" + id,
+        { method: "DELETE" },
+        organizationId,
+      );
+      setActiveInvestigation(null);
+      setEvidence([]);
+      setHypotheses([]);
+      await refreshDetail();
+      setMessage("Investigation and evidence deleted.");
+    } catch (cause) {
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : "Could not delete this investigation.",
       );
     } finally {
       setBusy(false);
@@ -1452,6 +1598,16 @@ export default function Dashboard() {
               onChange={(event) => {
                 setInvitationLink("");
                 setMessage("");
+                resetPage();
+                setProjectId("");
+                setProjects([]);
+                setDetail(null);
+                setActiveInvestigation(null);
+                setIncidents([]);
+                setKeys([]);
+                setInvitations([]);
+                setMembers([]);
+                setAuditRecords([]);
                 setOrganizationId(event.target.value);
                 setIncidentId("");
                 setOneTimeKey(null);
@@ -1489,13 +1645,15 @@ export default function Dashboard() {
             <h1 className="mt-2 text-3xl font-semibold tracking-tight">
               {view === "incidents"
                 ? "Incident workspace"
-                : view === "keys"
-                  ? "Ingestion keys"
-                  : view === "access"
-                    ? "Organization access"
-                    : view === "resources"
-                      ? "Project resources"
-                      : "Audit trail"}
+                : view === "activity"
+                  ? "Project activity"
+                  : view === "keys"
+                    ? "Ingestion keys"
+                    : view === "access"
+                      ? "Organization access"
+                      : view === "resources"
+                        ? "Project resources"
+                        : "Audit trail"}
             </h1>
             <p className="mt-2 text-sm text-muted">
               {project
@@ -1520,7 +1678,12 @@ export default function Dashboard() {
               className="select min-w-[180px]"
               value={projectId}
               onChange={(event) => {
+                resetPage();
                 setProjectId(event.target.value);
+                setDetail(null);
+                setIncidents([]);
+                setKeys([]);
+                setActiveInvestigation(null);
                 setIncidentId("");
                 setOneTimeKey(null);
               }}
@@ -1532,26 +1695,35 @@ export default function Dashboard() {
               ))}
             </select>
             <button
-              onClick={() => setView("incidents")}
+              onClick={() => navigate("incidents")}
               className={`nav-button ${view === "incidents" ? "nav-active" : ""}`}
             >
               Incidents
             </button>
             <button
-              onClick={() => setView("keys")}
+              aria-pressed={view === "activity"}
+              onClick={() => navigate("activity")}
+              className={
+                view === "activity" ? "nav-button nav-active" : "nav-button"
+              }
+            >
+              Activity
+            </button>
+            <button
+              onClick={() => navigate("keys")}
               className={`nav-button ${view === "keys" ? "nav-active" : ""}`}
             >
               API keys
             </button>
             <button
-              onClick={() => setView("resources")}
+              onClick={() => navigate("resources")}
               className={`nav-button ${view === "resources" ? "nav-active" : ""}`}
             >
               Resources
             </button>
             {organization?.role !== "viewer" && (
               <button
-                onClick={() => setView("access")}
+                onClick={() => navigate("access")}
                 className={`nav-button ${view === "access" ? "nav-active" : ""}`}
               >
                 Access
@@ -1559,7 +1731,7 @@ export default function Dashboard() {
             )}
             {organization && ["owner", "admin"].includes(organization.role) && (
               <button
-                onClick={() => setView("audit")}
+                onClick={() => navigate("audit")}
                 className={`nav-button ${view === "audit" ? "nav-active" : ""}`}
               >
                 Audit
@@ -1678,6 +1850,13 @@ export default function Dashboard() {
             No projects are available in this organization.
           </div>
         )}
+        {project && view === "activity" && (
+          <ProjectActivity
+            key={organizationId + project.id}
+            projectId={project.id}
+            organizationId={organizationId}
+          />
+        )}
         {project && view === "incidents" && (
           <div className="grid gap-5 xl:grid-cols-[minmax(300px,.85fr)_minmax(0,1.6fr)]">
             <section className="panel">
@@ -1688,9 +1867,11 @@ export default function Dashboard() {
                     <span
                       className={`h-1.5 w-1.5 rounded-full ${liveConnected ? "bg-emerald-500" : "bg-amber-400"}`}
                     />
-                    {liveConnected
-                      ? "Live updates connected"
-                      : "Reconnecting · refresh fallback active"}
+                    {filtered
+                      ? "Filtered view · refreshes every 15s"
+                      : liveConnected
+                        ? "Live updates connected"
+                        : "Reconnecting · refresh fallback active"}
                   </p>
                 </div>
                 {canOperateIncidents && (
@@ -1703,6 +1884,62 @@ export default function Dashboard() {
                   </button>
                 )}
               </div>
+              <div className="grid grid-cols-2 gap-2 border-b border-line px-5 py-3">
+                <label className="min-w-0 text-xs text-muted">
+                  Status
+                  <select
+                    className="select mt-1 w-full"
+                    value={statusFilter}
+                    onChange={(e) => {
+                      resetPage();
+                      setStatusFilter(e.target.value);
+                    }}
+                  >
+                    <option value="">All statuses</option>
+                    {[
+                      "open",
+                      "investigating",
+                      "monitoring",
+                      "resolved",
+                      "ignored",
+                    ].map((value) => (
+                      <option key={value} value={value}>
+                        {value}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="min-w-0 text-xs text-muted">
+                  Severity
+                  <select
+                    className="select mt-1 w-full"
+                    value={severityFilter}
+                    onChange={(e) => {
+                      resetPage();
+                      setSeverityFilter(e.target.value);
+                    }}
+                  >
+                    <option value="">All severities</option>
+                    {["info", "warning", "error", "critical"].map((value) => (
+                      <option key={value} value={value}>
+                        {value}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {filtered && (
+                  <button
+                    className="col-span-2 justify-self-start text-xs text-accent"
+                    onClick={() => {
+                      resetPage();
+                      setStatusFilter("");
+                      setSeverityFilter("");
+                    }}
+                  >
+                    Return to live incidents
+                  </button>
+                )}
+              </div>
               <div className="divide-y divide-line">
                 {incidents.length === 0 ? (
                   <div className="px-5 py-12 text-center">
@@ -1710,11 +1947,12 @@ export default function Dashboard() {
                       ✓
                     </div>
                     <h3 className="mt-4 text-sm font-semibold">
-                      No incidents yet
+                      {filtered ? "No matching incidents" : "No incidents yet"}
                     </h3>
                     <p className="mx-auto mt-2 max-w-[260px] text-xs leading-5 text-muted">
-                      Trigger the synthetic checkout failure to walk through
-                      correlation, investigation, and verification.
+                      {filtered
+                        ? "Change the filters or return to live incidents."
+                        : "Trigger the synthetic checkout failure to walk through correlation, investigation, and verification."}
                     </p>
                   </div>
                 ) : (
@@ -1754,9 +1992,37 @@ export default function Dashboard() {
                   ))
                 )}
               </div>
+              {(cursor || nextCursor) && (
+                <div className="flex items-center justify-between gap-2 border-t border-line p-4">
+                  <button
+                    className="button-secondary"
+                    disabled={!cursor}
+                    onClick={() => {
+                      setNextCursor(null);
+                      setCursors((prev) => prev.slice(0, -1));
+                    }}
+                  >
+                    Newer
+                  </button>
+                  <span className="text-xs text-muted">
+                    Page {cursors.length + 1}
+                  </span>
+                  <button
+                    className="button-secondary"
+                    disabled={!nextCursor}
+                    onClick={() => {
+                      if (nextCursor)
+                        setCursors((prev) => [...prev, nextCursor]);
+                      setNextCursor(null);
+                    }}
+                  >
+                    Older
+                  </button>
+                </div>
+              )}
             </section>
-            <section className="space-y-5">
-              {!detail ? (
+            <section className="min-w-0 space-y-5">
+              {!detail || detail.incident.id !== incidentId ? (
                 <div className="panel grid min-h-64 place-items-center p-8 text-sm text-muted">
                   Select an incident to inspect evidence and recovery.
                 </div>
@@ -1984,6 +2250,43 @@ export default function Dashboard() {
                               Started {dateTime(activeInvestigation.createdAt)}
                             </span>
                           </div>
+                          {["completed", "failed", "cancelled"].includes(
+                            activeInvestigation.status,
+                          ) && (
+                            <div className="mt-3 flex flex-wrap gap-3">
+                              <button
+                                className="button-secondary"
+                                disabled={busy}
+                                onClick={() =>
+                                  downloadJson(
+                                    "investigation-" +
+                                      activeInvestigation.id +
+                                      ".json",
+                                    {
+                                      investigation: activeInvestigation,
+                                      evidence,
+                                      hypotheses,
+                                    },
+                                  )
+                                }
+                              >
+                                Export investigation
+                              </button>
+                              {organization?.role === "owner" && (
+                                <button
+                                  className="text-xs text-rose-300 hover:underline"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    void deleteInvestigation(
+                                      activeInvestigation.id,
+                                    )
+                                  }
+                                >
+                                  Delete investigation
+                                </button>
+                              )}
+                            </div>
+                          )}
                           {activeInvestigation.summary && (
                             <p className="mt-4 text-sm leading-6">
                               {activeInvestigation.summary}
@@ -1991,7 +2294,9 @@ export default function Dashboard() {
                           )}
                           {activeInvestigation.errorCode && (
                             <p className="mt-3 rounded-lg bg-rose-50 p-3 text-xs text-rose-700">
-                              Investigation ended with{" "}
+                              {activeInvestigation.status === "queued"
+                                ? "Retry pending after "
+                                : "Investigation ended with "}
                               {activeInvestigation.errorCode}. The provider did
                               not return a completed analysis.
                             </p>
@@ -2489,7 +2794,21 @@ export default function Dashboard() {
         {view === "audit" && (
           <section className="panel">
             <div className="border-b border-line px-5 py-5">
-              <h2 className="font-semibold">Organization audit trail</h2>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="font-semibold">Organization audit trail</h2>
+                <button
+                  className="button-secondary"
+                  disabled={!auditRecords.length}
+                  onClick={() =>
+                    downloadJson(
+                      "audit-" + organizationId + ".json",
+                      auditRecords,
+                    )
+                  }
+                >
+                  Export visible records
+                </button>
+              </div>
               <p className="mt-1 text-xs text-muted">
                 Recent administrative and security-sensitive actions. Secret
                 values are not included.

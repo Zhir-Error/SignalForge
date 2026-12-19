@@ -22,6 +22,8 @@
     "e2e": "playwright test",
     "smoke:workflow": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/smoke-workflow.ps1",
     "db:generate": "drizzle-kit generate",
+    "db:restore-drill": "node scripts/restore-drill.mjs",
+    "db:measure": "tsx scripts/measure-queries.ts",
     "db:migrate": "drizzle-kit migrate",
     "db:verify-migrations": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-migrations.ps1",
     "format": "prettier --write .",

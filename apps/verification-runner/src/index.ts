@@ -30,7 +30,11 @@ const runner = Fastify({
     level: process.env.LOG_LEVEL ?? "info",
     redact: ["req.headers.authorization"],
   },
-  genReqId: () => randomUUID(),
+  requestIdHeader: false,
+  genReqId: (request) => {
+    const id = z.string().uuid().safeParse(request.headers["x-request-id"]);
+    return id.success ? id.data : randomUUID();
+  },
 });
 runner.get("/health", async () => ({
   data: { status: "ok", service: "signalforge-verification-runner" },
